@@ -35,6 +35,13 @@ const GRASS_SPECIES = [
   { name: 'Creeping groundcover', h: .20, w: .018, n: 22, r: .25, bend: 1.2, base: '#24451a', tip: '#659438', weight: 1.4, wet: .9 },
 ];
 
+// All grass cells are surveyed during the initial load. The compact field is
+// shared by the three render LODs; only nearby cells are instantiated.
+const GRASS_PRELOAD = {
+  spacing: .32, chunkSize: 32, steps: [1, 2, 6],
+  radii: [18, 48, 110], inners: [0, 16, 46],
+};
+
 function makeGrassClump(spec, index, lod) {
   const rand = mulberry32(9000 + index * 101 + lod * 17);
   const rr = (a, b) => a + (b - a) * rand();
@@ -131,6 +138,8 @@ export class Vegetation {
     this.data = null; this.grassCenter = new THREE.Vector2(Infinity, Infinity); this.treeCenter = new THREE.Vector2(Infinity, Infinity);
     this.treeGeometries = new Map(); this.treeMaterials = new Map(); this.barkTextures = new Map(); this.leafTextures = new Map();
     this.grassGeometries = GRASS_SPECIES.map((s, i) => [0, 1, 2].map((lod) => makeGrassClump(s, i, lod)));
+    this.grassMeshes = new Map();
+    this.grassItemPool = [0, 1, 2].map(() => GRASS_SPECIES.map(() => []));
     this.grassMaterial = this.makeGrassMaterial();
     this.solidLeafMaterial = this.makeWindMaterial(null, 'tree', true);
   }
@@ -203,15 +212,21 @@ export class Vegetation {
     group.clear();
   }
 
-  build(data, camera, focus) {
+  async build(data, camera, focus, onProgress) {
+    this.treeGroup.visible = false; this.grassGroup.visible = false;
     this.clearGroup(this.treeGroup); this.clearGroup(this.grassGroup);
+    this.grassMeshes.clear();
+    this.grassItemPool = [0, 1, 2].map(() => GRASS_SPECIES.map(() => []));
     this.data = data; this.heights = data.heights; this.layout = data.layout; this.routeTex = data.routeTex;
     this.seed = data.params.seed; this.rand = mulberry32(this.seed ^ 0x7e57); this.noise = createNoise(this.seed + 71);
     this.grassCenter.set(Infinity, Infinity); this.treeCenter.set(Infinity, Infinity);
+    this.grassField = null;
     this.placeTrees(); this.createTreeMeshes();
+    await this.preloadGrass(onProgress);
     const f = focus || camera?.position || V();
     const grassFocus = camera && camera.position.y < 80 ? camera.position : f;
     this.refreshTrees(f);
+    this.treeGroup.visible = this.settings.trees;
     if (camera && this.settings.grass) this.rebuildGrass(grassFocus.x, grassFocus.z);
   }
 
@@ -373,6 +388,76 @@ export class Vegetation {
     this.treeStats = { species: TREE_SPECIES.length, models: this.batches.length, instances: this.placements.reduce((n, p) => n + p.length, 0) };
   }
 
+  async preloadGrass(onProgress) {
+    const { spacing, chunkSize, steps } = GRASS_PRELOAD;
+    const fields = [new Map(), new Map(), new Map()];
+    const cols = steps.map((step) => Math.ceil(chunkSize / (spacing * step)));
+    const weightTables = Array.from({ length: 32 }, (_, level) => {
+      const h = level / 31 * 195, moisture = clamp(.65 - h * .003, 0, 1);
+      const weights = GRASS_SPECIES.map((sp) => sp.weight * (.35 + .65 * Math.max(0, 1 - Math.abs(moisture - sp.wet) * 1.5)));
+      return { weights, total: weights.reduce((a, b) => a + b, 0) };
+    });
+    const getBuilder = (lod, ci, cj) => {
+      const key = `${ci},${cj}`;
+      let builder = fields[lod].get(key);
+      if (!builder) {
+        builder = {
+          i0: ci * cols[lod], j0: cj * cols[lod], cols: cols[lod], rows: cols[lod],
+          step: steps[lod], data: new Uint32Array(256), count: 0,
+        };
+        fields[lod].set(key, builder);
+      }
+      return builder;
+    };
+    const add = (lod, i, j, heightCode, species) => {
+      const step = steps[lod], li = i / step, lj = j / step;
+      const ci = Math.floor(li / cols[lod]), cj = Math.floor(lj / cols[lod]);
+      const lx = li - ci * cols[lod], lz = lj - cj * cols[lod];
+      const local = lz * cols[lod] + lx, builder = getBuilder(lod, ci, cj);
+      if (builder.count === builder.data.length) {
+        const next = new Uint32Array(builder.data.length * 2);
+        next.set(builder.data); builder.data = next;
+      }
+      // 14 bits for the local cell, 3 for species, and 15 for height.
+      builder.data[builder.count++] = ((local & 0x3fff) << 18) | (species << 15) | heightCode;
+    };
+
+    const minI = Math.floor(-HALF / spacing), maxI = Math.ceil(HALF / spacing);
+    const minJ = Math.floor(-HALF / spacing), maxJ = Math.ceil(HALF / spacing);
+    const rowCount = maxJ - minJ + 1;
+    let row = 0;
+    for (let j = minJ; j <= maxJ; j++, row++) {
+      for (let i = minI; i <= maxI; i++) {
+        const px = (i + .5 + (cellRandom(i, j, 0, this.seed) - .5) * .9) * spacing;
+        const pz = (j + .5 + (cellRandom(i, j, 1, this.seed) - .5) * .9) * spacing;
+        if (Math.abs(px) > HALF - 1 || Math.abs(pz) > HALF - 1) continue;
+        const h = sampleHeight(this.heights, px, pz);
+        if (h < .15 || h > 195) continue;
+        if (this.slopeAt(px, pz, 1) > 1.5 || !this.routeClear(px, pz) || !this.siteClear(px, pz, .72, 0)) continue;
+        const heightCode = Math.round(clamp(h / 220, 0, 1) * 32767);
+        const table = weightTables[Math.min(31, Math.floor(h / 195 * 31))];
+        let random = cellRandom(i, j, 4, this.seed + 313) * table.total, species = 0;
+        for (let k = 0; k < table.weights.length; k++) {
+          if ((random -= table.weights[k]) <= 0) { species = k; break; }
+        }
+        add(0, i, j, heightCode, species);
+        if (i % 2 === 0 && j % 2 === 0) add(1, i, j, heightCode, species);
+        if (i % 6 === 0 && j % 6 === 0) add(2, i, j, heightCode, species);
+      }
+      if (row % 64 === 0) {
+        onProgress?.(`Preloading grass… ${Math.round((row + 1) / rowCount * 100)}%`);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    for (const field of fields) for (const [key, builder] of field) {
+      builder.data = builder.data.slice(0, builder.count);
+      builder.count = builder.data.length;
+      if (!builder.count) field.delete(key);
+    }
+    this.grassField = fields;
+    onProgress?.('Preloading grass… complete');
+  }
+
   createTreeMeshes() {
     this.treeMeshes = this.batches.map((batch, batchIndex) => {
       const count = this.placements[batchIndex].length;
@@ -387,7 +472,10 @@ export class Vegetation {
         if (geometry.leaves && leafMaterial) {
           leaves = new THREE.InstancedMesh(geometry.leaves, leafMaterial, count);
           leaves.count = 0; leaves.frustumCulled = false; leaves.receiveShadow = true; leaves.castShadow = detail === 2;
-          leaves.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.treeGroup.add(leaves);
+          leaves.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          leaves.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3).fill(1), 3);
+          leaves.instanceColor.setUsage(THREE.DynamicDrawUsage);
+          this.treeGroup.add(leaves);
         }
         return { wood, leaves, detail };
       });
@@ -432,49 +520,81 @@ export class Vegetation {
     return 0;
   }
 
-  populateGrass(x, z, radius, spacing, mode, buckets) {
-    const inner = mode === 'detail' ? 0 : mode === 'mid' ? 16 : 46;
-    const i0 = Math.floor((x - radius) / spacing), i1 = Math.ceil((x + radius) / spacing);
-    const j0 = Math.floor((z - radius) / spacing), j1 = Math.ceil((z + radius) / spacing);
+  populatePreloadedGrass(x, z, lod, buckets) {
+    const field = this.grassField?.[lod];
+    if (!field) return;
+    const { spacing, steps, radii, inners } = GRASS_PRELOAD;
+    const radius = radii[lod], inner = inners[lod], step = steps[lod];
     const matrix = new THREE.Matrix4(), q = new THREE.Quaternion(), qy = new THREE.Quaternion(), qt = new THREE.Quaternion();
-    const p = V(), s = V(), normal = V();
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
-      const px = (i + .5 + (cellRandom(i, j, 0, this.seed) - .5) * .9) * spacing;
-      const pz = (j + .5 + (cellRandom(i, j, 1, this.seed) - .5) * .9) * spacing;
-      const distance = Math.hypot(px - x, pz - z);
-      if (distance < inner || distance > radius) continue;
-      if (cellRandom(i, j, 5, this.seed + 77) > this.settings.density) continue;
-      const h = this.validGrass(px, pz, i, j); if (h < 0) continue;
-      let edge = 1 - smoothstep(radius - 4, radius, distance);
-      if (inner) edge *= smoothstep(inner, inner + 3, distance);
-      if (edge < .015) continue;
-      const id = this.pickGrassSpecies(px, pz, h, i, j);
-      normal.set(sampleHeight(this.heights, px - .35, pz) - sampleHeight(this.heights, px + .35, pz), .7,
-        sampleHeight(this.heights, px, pz - .35) - sampleHeight(this.heights, px, pz + .35)).normalize().lerp(UP, .55).normalize();
-      qt.setFromUnitVectors(UP, normal); qy.setFromAxisAngle(UP, cellRandom(i, j, 6, this.seed) * TAU); q.multiplyQuaternions(qt, qy);
-      const scale = (.95 + cellRandom(i, j, 7, this.seed) * .55)
-        * (.9 + .55 * (.5 + .5 * this.noise.simplex(px * .5, pz * .5))) * edge;
-      s.set(scale * (.9 + cellRandom(i, j, 8, this.seed) * .35), scale * (.85 + cellRandom(i, j, 9, this.seed) * .4), scale);
-      matrix.compose(p.set(px, h - .025, pz), q, s);
-      const tint = new THREE.Color(0xffffff).offsetHSL((cellRandom(i, j, 10, this.seed) - .5) * .025,
-        (cellRandom(i, j, 11, this.seed) - .5) * .12, (cellRandom(i, j, 12, this.seed) - .5) * .16);
-      buckets[id].push({ matrix: matrix.clone(), tint });
+    const p = V(), s = V(), normal = V(), margin = spacing * step * 2;
+    for (const chunk of field.values()) {
+      const minX = chunk.i0 * step * spacing, maxX = (chunk.i0 + chunk.cols) * step * spacing;
+      const minZ = chunk.j0 * step * spacing, maxZ = (chunk.j0 + chunk.rows) * step * spacing;
+      if (maxX < x - radius - margin || minX > x + radius + margin
+        || maxZ < z - radius - margin || minZ > z + radius + margin) continue;
+      for (let k = 0; k < chunk.data.length; k++) {
+        const packed = chunk.data[k], local = packed >>> 18;
+        const h = (packed & 32767) / 32767 * 220;
+        const lx = local % chunk.cols, lz = Math.floor(local / chunk.cols);
+        const i = (chunk.i0 + lx) * step, j = (chunk.j0 + lz) * step;
+        const px = (i + .5 + (cellRandom(i, j, 0, this.seed) - .5) * .9) * spacing;
+        const pz = (j + .5 + (cellRandom(i, j, 1, this.seed) - .5) * .9) * spacing;
+        const dx = px - x, dz = pz - z, distance2 = dx * dx + dz * dz;
+        if (distance2 < inner * inner || distance2 > radius * radius) continue;
+        if (cellRandom(i, j, 5, this.seed + 77) > this.settings.density) continue;
+        const distance = Math.sqrt(distance2);
+        let edge = 1 - smoothstep(radius - 4, radius, distance);
+        if (inner) edge *= smoothstep(inner, inner + 3, distance);
+        if (edge < .015) continue;
+        const id = (packed >>> 15) & 7;
+        normal.set(sampleHeight(this.heights, px - .35, pz) - sampleHeight(this.heights, px + .35, pz), .7,
+          sampleHeight(this.heights, px, pz - .35) - sampleHeight(this.heights, px, pz + .35)).normalize().lerp(UP, .55).normalize();
+        qt.setFromUnitVectors(UP, normal); qy.setFromAxisAngle(UP, cellRandom(i, j, 6, this.seed) * TAU); q.multiplyQuaternions(qt, qy);
+        const patch = cellRandom(Math.floor(i / 8), Math.floor(j / 8), 13, this.seed);
+        const scale = (.95 + cellRandom(i, j, 7, this.seed) * .55)
+          * (.9 + .55 * (.5 + .5 * patch)) * edge;
+        s.set(scale * (.9 + cellRandom(i, j, 8, this.seed) * .35), scale * (.85 + cellRandom(i, j, 9, this.seed) * .4), scale);
+        matrix.compose(p.set(px, h - .025, pz), q, s);
+        const list = buckets[id], index = list.length;
+        let item = this.grassItemPool[lod][id][index];
+        if (!item) {
+          item = { matrix: new THREE.Matrix4(), tint: new THREE.Color() };
+          this.grassItemPool[lod][id][index] = item;
+        }
+        item.matrix.copy(matrix);
+        item.tint.set(0xffffff).offsetHSL((cellRandom(i, j, 10, this.seed) - .5) * .025,
+          (cellRandom(i, j, 11, this.seed) - .5) * .12, (cellRandom(i, j, 12, this.seed) - .5) * .16);
+        list.push(item);
+      }
     }
   }
 
   rebuildGrass(x, z) {
-    if (!this.data) return;
-    this.clearGroup(this.grassGroup);
+    if (!this.data || !this.grassField) return;
     const detail = GRASS_SPECIES.map(() => []), mid = GRASS_SPECIES.map(() => []), far = GRASS_SPECIES.map(() => []);
-    this.populateGrass(x, z, 18, .32, 'detail', detail);
-    this.populateGrass(x, z, 48, .75, 'mid', mid);
-    this.populateGrass(x, z, 110, 2.0, 'far', far);
+    this.populatePreloadedGrass(x, z, 0, detail);
+    this.populatePreloadedGrass(x, z, 1, mid);
+    this.populatePreloadedGrass(x, z, 2, far);
     [[detail, 0], [mid, 1], [far, 2]].forEach(([buckets, lod]) => buckets.forEach((list, id) => {
-      if (!list.length) return;
-      const mesh = new THREE.InstancedMesh(this.grassGeometries[id][lod], this.grassMaterial, list.length);
+      const key = `${lod}:${id}`, old = this.grassMeshes.get(key);
+      if (!list.length) {
+        if (old) { old.count = 0; old.visible = false; }
+        return;
+      }
+      let mesh = old;
+      if (!mesh || mesh.instanceMatrix.count < list.length) {
+        const capacity = Math.max(list.length, old?.instanceMatrix.count || 0, 256);
+        if (old) this.grassGroup.remove(old);
+        old?.dispose();
+        mesh = new THREE.InstancedMesh(this.grassGeometries[id][lod], this.grassMaterial, capacity);
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = true; mesh.castShadow = false;
+        this.grassGroup.add(mesh); this.grassMeshes.set(key, mesh);
+      }
+      mesh.count = list.length; mesh.visible = true;
       list.forEach((item, i) => { mesh.setMatrixAt(i, item.matrix); mesh.setColorAt(i, item.tint); });
       mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      mesh.receiveShadow = true; mesh.castShadow = false; mesh.computeBoundingSphere(); this.grassGroup.add(mesh);
     }));
     this.grassCenter.set(x, z); this.grassGroup.visible = this.settings.grass;
   }
@@ -492,12 +612,12 @@ export class Vegetation {
     const f = focus || camera.position;
     if (this.data && this.settings.trees) {
       const dx = f.x - this.treeCenter.x, dz = f.z - this.treeCenter.y;
-      if (dx * dx + dz * dz > 35 * 35) this.refreshTrees(f);
+      if (dx * dx + dz * dz > 50 * 50) this.refreshTrees(f);
     }
     if (this.data && this.settings.grass) {
       const g = camera.position.y < 80 ? camera.position : f;
       const dx = g.x - this.grassCenter.x, dz = g.z - this.grassCenter.y;
-      if (dx * dx + dz * dz > 20 * 20) this.rebuildGrass(g.x, g.z);
+      if (dx * dx + dz * dz > 40 * 40) this.rebuildGrass(g.x, g.z);
     }
   }
 }

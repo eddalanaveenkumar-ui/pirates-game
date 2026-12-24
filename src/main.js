@@ -67,30 +67,41 @@ const player = new PiratePlayer(scene, rig);
 const params = { seed: 1717, heightScale: 1, erosion: 1, routes: true, walk: false };
 const hud = document.getElementById('hud');
 const loading = document.getElementById('loading');
-let worker = null, ready = false;
+let worker = null, ready = false, generating = false;
 
 function generate() {
+  if (generating) return;
+  generating = true;
+  ready = false;
   worker?.terminate();
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   loading.style.display = 'grid';
-  worker.onerror = (e) => { loading.textContent = `Generation failed: ${e.message}`; };
-  worker.onmessage = ({ data }) => {
+  worker.onerror = (e) => { generating = false; loading.textContent = `Generation failed: ${e.message}`; };
+  worker.onmessage = async ({ data }) => {
     if (data.progress) { loading.textContent = data.progress; return; }
     const d = data.result;
-    setWorld(d, ROUTE_TYPES);
-    terrain.setData(d);
-    terrain.material.dispose();
-    chunks.build(d.heights);
-    ocean.setData(d.heights);
-    walkCtrl.setValue(false);
-    views.refresh();
-    beachCtrl = beachCtrl.options(Object.fromEntries(views.list().map((name, i) => [name, i])))
-      .name('beach').onChange(showView);
-    views.show();
-    vegetation.build(d, rig.camera, rig.walking ? rig.pos : rig.orbit.target);
-    ready = true;
-    loading.style.display = 'none';
-    worker.terminate();
+    try {
+      setWorld(d, ROUTE_TYPES);
+      terrain.setData(d);
+      terrain.material.dispose();
+      chunks.build(d.heights);
+      ocean.setData(d.heights);
+      walkCtrl.setValue(false);
+      views.refresh();
+      beachCtrl = beachCtrl.options(Object.fromEntries(views.list().map((name, i) => [name, i])))
+        .name('beach').onChange(showView);
+      views.show();
+      await vegetation.build(d, rig.camera, rig.walking ? rig.pos : rig.orbit.target,
+        (text) => { loading.textContent = text; });
+      ready = true;
+      generating = false;
+      loading.style.display = 'none';
+      worker.terminate();
+    } catch (error) {
+      generating = false;
+      loading.textContent = `Generation failed: ${error.message}`;
+      console.error(error);
+    }
   };
   worker.postMessage({ seed: params.seed, heightScale: params.heightScale, erosion: params.erosion });
 }
