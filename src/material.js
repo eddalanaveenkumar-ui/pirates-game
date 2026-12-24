@@ -79,7 +79,7 @@ export function createTerrainMaterial() {
   col = mix(col, sand, sandW);
 
   // Rock and volcanic stone
-  const rockW = smoothstep(0.15, 0.30, slope.add(jitter.mul(0.05)).add(b.height.sub(0.5).mul(0.08)));
+  const rockW = smoothstep(0.30, 0.50, slope.add(jitter.mul(0.05)).add(b.height.sub(0.5).mul(0.08)));
   const strata = sin(wp.y.mul(0.75).add(b.height.mul(6)).add(macroB.mul(5))).mul(0.5).add(0.5);
   const rock = mix(color(0x706456), color(0xa49174), strata.mul(0.6).add(macroA.mul(0.4)))
     .mul(a.height.mul(0.75).add(0.55));
@@ -89,9 +89,21 @@ export function createTerrainMaterial() {
   const basalt = mix(color(0x3a3432), color(0x5e483e),
     smoothstep(0.4, 0.7, macroB.add(b.height.sub(0.5).mul(0.4))))
     .mul(a.height.mul(0.75).add(0.6));
+
   col = mix(col, basalt.mul(1.08), volW);
   col = mix(col, mix(rock, basalt, volW), rockW);
   rough = mix(rough, 0.82, rockW);
+
+  // A living forest floor covers inland soil and most rocky slopes. Only the
+  // volcanic core and genuinely extreme cliffs remain exposed; fine noise
+  // gives the green cover a textured, mossy appearance.
+  const forestNoise = smoothstep(0.2, 0.8, macroB.add(mid.sub(0.5)).add(fine.b.sub(0.5).mul(0.35)));
+  const forest = mix(color(0x1b3b18), color(0x557f2c), forestNoise)
+    .mul(fine.b.mul(0.25).add(0.82));
+  const forestW = smoothstep(2.2, 5.5, h)
+    .mul(smoothstep(2.2, 3.4, slope).oneMinus())
+    .mul(smoothstep(uVolcano.z.mul(0.18), uVolcano.z.mul(0.42), vd.add(jitter.mul(30))));
+  col = mix(col, forest, forestW.mul(0.98));
 
   // Static damp band and seabed (animated wetness arrives in stage 6)
   const wet = fade(-0.1, 0.12, h.add(mid.sub(0.5).mul(0.15)));
