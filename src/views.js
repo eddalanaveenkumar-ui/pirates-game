@@ -59,7 +59,11 @@ export function createViews(rig) {
       return v;
     };
     let pos, target;
-    if (state.style === 0) { pos = ground(-14, 0, 1.8); target = at(28, 10, pos.y - 1.8); }
+    if (state.style === 0) {
+      // Look along the shore rather than straight out to sea, keeping the
+      // vegetation in the initial eye-level composition.
+      pos = ground(-14, 0, 1.8); target = at(-6, 35, pos.y - 1.8);
+    }
     else if (state.style === 1) { pos = ground(-5, -28, 3); target = at(14, 15, 0.5); }
     else if (state.style === 2) { pos = at(55, 25, 3.5); target = at(0, -8, 1); }
     else { pos = ground(-60, 0, 45); target = at(45, 0, 0); }

@@ -9,6 +9,7 @@ import { ROUTE_TYPES } from './routes.js';
 import { getHeightAt, routeSplines, sites, setWorld } from './world.js';
 import { createOcean, getWaterHeightAt } from './ocean.js';
 import { createViews, STYLES } from './views.js';
+import { Vegetation } from './vegetation.js';
 
 export { getHeightAt, getWaterHeightAt, routeSplines, sites };
 
@@ -57,6 +58,7 @@ const terrain = createTerrainMaterial();
 const ocean = createOcean(terrain.material);
 scene.add(ocean.mesh);
 const chunks = new TerrainChunks(scene, terrain.material);
+const vegetation = new Vegetation(scene);
 const rig = new CameraRig(renderer.domElement);
 const views = createViews(rig);
 
@@ -83,6 +85,7 @@ function generate() {
     beachCtrl = beachCtrl.options(Object.fromEntries(views.list().map((name, i) => [name, i])))
       .name('beach').onChange(showView);
     views.show();
+    vegetation.build(d, rig.camera);
     ready = true;
     loading.style.display = 'none';
     worker.terminate();
@@ -135,6 +138,13 @@ isl.add(params, 'erosion', 0, 2, 0.1).name('erosion strength').onFinishChange(ge
 isl.add(params, 'routes').name('route surfaces').onChange((v) => (terrain.uniforms.uRouteVis.value = v ? 1 : 0));
 isl.close();
 
+const veg = gui.addFolder('Vegetation');
+veg.add(vegetation.settings, 'trees').name('trees');
+veg.add(vegetation.settings, 'grass').name('grass');
+veg.add(vegetation.settings, 'density', 0.25, 1, 0.05).name('grass density')
+  .onFinishChange(() => vegetation.refreshGrass(rig.camera));
+veg.add(vegetation.settings, 'wind', 0, 2.5, 0.05).name('wind');
+
 addEventListener('keydown', (e) => {
   if (!ready || e.target.tagName === 'INPUT') return;
   if (e.code === 'KeyV') walkCtrl.setValue(!params.walk);
@@ -161,6 +171,7 @@ renderer.setAnimationLoop(() => {
   if (ready) {
     rig.update(dt);
     chunks.update(rig.camera);
+    vegetation.update(rig.camera, dt);
     updateShadow(rig.shadowFocus());
     sky.position.copy(rig.camera.position);
     // Keep the finest water cells just ahead of the viewer
