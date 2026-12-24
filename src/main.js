@@ -10,6 +10,7 @@ import { getHeightAt, routeSplines, sites, setWorld } from './world.js';
 import { createOcean, getWaterHeightAt } from './ocean.js';
 import { createViews, STYLES } from './views.js';
 import { Vegetation } from './vegetation.js';
+import { PiratePlayer } from './pirate.js';
 
 export { getHeightAt, getWaterHeightAt, routeSplines, sites };
 
@@ -61,6 +62,7 @@ const chunks = new TerrainChunks(scene, terrain.material);
 const vegetation = new Vegetation(scene);
 const rig = new CameraRig(renderer.domElement);
 const views = createViews(rig);
+const player = new PiratePlayer(scene, rig);
 
 const params = { seed: 1717, heightScale: 1, erosion: 1, routes: true, walk: false };
 const hud = document.getElementById('hud');
@@ -85,7 +87,7 @@ function generate() {
     beachCtrl = beachCtrl.options(Object.fromEntries(views.list().map((name, i) => [name, i])))
       .name('beach').onChange(showView);
     views.show();
-    vegetation.build(d, rig.camera);
+    vegetation.build(d, rig.camera, rig.walking ? rig.pos : rig.orbit.target);
     ready = true;
     loading.style.display = 'none';
     worker.terminate();
@@ -101,6 +103,10 @@ const styleCtrl = cam.add(views.state, 'style', Object.fromEntries(STYLES.map((s
   .name('view (keys 1-4)').onChange(showView);
 const walkCtrl = cam.add(params, 'walk').name('walk mode (V)').onChange((v) => {
   rig.setWalk(v);
+  firstPersonCtrl.updateDisplay();
+  const focus = v ? rig.pos : rig.orbit.target;
+  vegetation.refreshTrees(focus);
+  vegetation.refreshGrass(rig.camera, focus);
   document.activeElement?.blur();
 });
 
@@ -142,12 +148,26 @@ const veg = gui.addFolder('Vegetation');
 veg.add(vegetation.settings, 'trees').name('trees');
 veg.add(vegetation.settings, 'grass').name('grass');
 veg.add(vegetation.settings, 'density', 0.25, 1, 0.05).name('grass density')
-  .onFinishChange(() => vegetation.refreshGrass(rig.camera));
+  .onFinishChange(() => {
+    const focus = rig.walking ? rig.pos : rig.orbit.target;
+    vegetation.refreshGrass(rig.camera, focus);
+  });
 veg.add(vegetation.settings, 'wind', 0, 2.5, 0.05).name('wind');
+
+const playerFolder = gui.addFolder('Pirate player');
+playerFolder.add({ enter: () => walkCtrl.setValue(true) }, 'enter').name('enter pirate walk (V)');
+playerFolder.add(player.settings, 'avatar').name('avatar');
+const firstPersonCtrl = playerFolder.add(rig, 'firstPerson').name('first-person view (F)')
+  .onChange(() => { rig.cameraSnap = true; });
 
 addEventListener('keydown', (e) => {
   if (!ready || e.target.tagName === 'INPUT') return;
   if (e.code === 'KeyV') walkCtrl.setValue(!params.walk);
+  if (e.code === 'KeyF' && params.walk) {
+    rig.firstPerson = !rig.firstPerson; rig.cameraSnap = true;
+    firstPersonCtrl.updateDisplay();
+    document.activeElement?.blur();
+  }
   const i = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
   if (i >= 0) styleCtrl.setValue(i);
   if (e.code === 'KeyB') beachCtrl.setValue((views.state.beach + 1) % views.list().length);
@@ -170,8 +190,10 @@ renderer.setAnimationLoop(() => {
   last = now;
   if (ready) {
     rig.update(dt);
+    player.update(dt);
+    const focus = rig.walking ? rig.pos : rig.orbit.target;
     chunks.update(rig.camera);
-    vegetation.update(rig.camera, dt);
+    vegetation.update(rig.camera, dt, focus);
     updateShadow(rig.shadowFocus());
     sky.position.copy(rig.camera.position);
     // Keep the finest water cells just ahead of the viewer
@@ -179,7 +201,7 @@ renderer.setAnimationLoop(() => {
     if (!rig.walking && rig.camera.position.distanceTo(rig.orbit.target) > 300) center.copy(rig.orbit.target);
     else center.copy(rig.camera.position).addScaledVector(forward, 35);
     ocean.update(dt, center);
-    hud.textContent = `${backend} · keys 1-4 views · B next beach · V walk · drag to look around`;
+    hud.textContent = `${backend} · keys 1-4 views · B next beach · V walk · F first/third person · drag to look around`;
   }
   renderer.render(scene, rig.camera);
   stats.update();

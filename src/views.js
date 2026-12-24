@@ -60,9 +60,9 @@ export function createViews(rig) {
     };
     let pos, target;
     if (state.style === 0) {
-      // Look along the shore rather than straight out to sea, keeping the
-      // vegetation in the initial eye-level composition.
-      pos = ground(-14, 0, 1.8); target = at(-6, 35, pos.y - 1.8);
+      // Open on the forest itself, with the shore just behind the viewer.
+      // The other camera styles still provide the ocean and beach showcases.
+      pos = ground(-32, -18, 2.8); target = ground(-105, 24, 3.5);
     }
     else if (state.style === 1) { pos = ground(-5, -28, 3); target = at(14, 15, 0.5); }
     else if (state.style === 2) { pos = at(55, 25, 3.5); target = at(0, -8, 1); }
