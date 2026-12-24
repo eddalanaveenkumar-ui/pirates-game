@@ -1,1 +1,4 @@
-export default { worker: { format: 'es' } };
+export default {
+  server: { allowedHosts: true },
+  worker: { format: 'es' },
+};
