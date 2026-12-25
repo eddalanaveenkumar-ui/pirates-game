@@ -115,9 +115,6 @@ const styleCtrl = cam.add(views.state, 'style', Object.fromEntries(STYLES.map((s
 const walkCtrl = cam.add(params, 'walk').name('walk mode (V)').onChange((v) => {
   rig.setWalk(v);
   firstPersonCtrl.updateDisplay();
-  const focus = v ? rig.pos : rig.orbit.target;
-  vegetation.refreshTrees(focus);
-  vegetation.refreshGrass(rig.camera, focus);
   document.activeElement?.blur();
 });
 
@@ -157,17 +154,15 @@ isl.close();
 
 const veg = gui.addFolder('Vegetation');
 veg.add(vegetation.settings, 'trees').name('trees');
-veg.add(vegetation.settings, 'grass').name('grass');
-veg.add(vegetation.settings, 'density', 0.25, 1, 0.05).name('grass density')
-  .onFinishChange(() => {
-    const focus = rig.walking ? rig.pos : rig.orbit.target;
-    vegetation.refreshGrass(rig.camera, focus);
-  });
+veg.add(vegetation.settings, 'grass').name('grass').onChange((visible) => {
+  terrain.uniforms.uGrassVis.value = visible ? 1 : 0;
+});
 veg.add(vegetation.settings, 'wind', 0, 2.5, 0.05).name('wind');
 
 const playerFolder = gui.addFolder('Pirate player');
 playerFolder.add({ enter: () => walkCtrl.setValue(true) }, 'enter').name('enter pirate walk (V)');
 playerFolder.add(player.settings, 'avatar').name('avatar');
+playerFolder.add(player.settings, 'animation', player.animationNames).name('animation');
 const firstPersonCtrl = playerFolder.add(rig, 'firstPerson').name('first-person view (F)')
   .onChange(() => { rig.cameraSnap = true; });
 
@@ -202,9 +197,8 @@ renderer.setAnimationLoop(() => {
   if (ready) {
     rig.update(dt);
     player.update(dt);
-    const focus = rig.walking ? rig.pos : rig.orbit.target;
     chunks.update(rig.camera);
-    vegetation.update(rig.camera, dt, focus);
+    vegetation.update(rig.camera, dt);
     updateShadow(rig.shadowFocus());
     sky.position.copy(rig.camera.position);
     // Keep the finest water cells just ahead of the viewer

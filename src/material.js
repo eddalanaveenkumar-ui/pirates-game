@@ -4,6 +4,7 @@ import {
   mix, smoothstep, clamp, max, abs, pow, exp, sin, sqrt, dot, length, normalize,
 } from 'three/tsl';
 import { N, HALF } from './config.js';
+import { createGrassGroundTextures } from './grass-ground.js';
 
 // Textures are allocated once and refilled when the island is regenerated
 function dataTexture(size, repeat) {
@@ -31,18 +32,22 @@ function triplanar(tex, p, w) {
 }
 
 export function createTerrainMaterial() {
+  const grass = createGrassGroundTextures();
   const textures = {
     normal: dataTexture(N, false), route: dataTexture(N, false),
     grain: dataTexture(512, true), rock: dataTexture(512, true),
+    grass: grass.map, grassNormal: grass.normal,
   };
   const uniforms = {
     uRouteVis: uniform(1),
+    uGrassVis: uniform(1),
     uHeightScale: uniform(1),
     uVolcano: uniform(new THREE.Vector3()),
   };
-  const { uRouteVis, uHeightScale, uVolcano } = uniforms;
+  const { uRouteVis, uGrassVis, uHeightScale, uVolcano } = uniforms;
   const normalMap = texture(textures.normal), routeMap = texture(textures.route);
   const grainMap = texture(textures.grain), rockMap = texture(textures.rock);
+  const grassMap = texture(textures.grass), grassNormalMap = texture(textures.grassNormal);
 
   const wp = positionWorld;
   const tUv = wp.xz.add(HALF + 0.5).div(N);
@@ -58,6 +63,9 @@ export function createTerrainMaterial() {
   const macroB = grainMap.sample(rot1.div(157)).b;
   const fine = grainMap.sample(wp.xz.div(3.7));
   const mid = grainMap.sample(rot2.div(27)).b;
+  const grassUv = wp.xz.div(3.5);
+  const grassCover = grassMap.sample(grassUv).rgb;
+  const grassNormal = grassNormalMap.sample(grassUv).xy.mul(2).sub(1);
 
   const w4 = pow(max(abs(Ng), vec3(0.0001)), vec3(4));
   const tw = w4.div(w4.x.add(w4.y).add(w4.z));
@@ -94,16 +102,17 @@ export function createTerrainMaterial() {
   col = mix(col, mix(rock, basalt, volW), rockW);
   rough = mix(rough, 0.82, rockW);
 
-  // A living forest floor covers inland soil and most rocky slopes. Only the
-  // volcanic core and genuinely extreme cliffs remain exposed; fine noise
-  // gives the green cover a textured, mossy appearance.
+  // A full-island grass surface covers ordinary land and most slopes. The
+  // procedural forest colour remains as a fallback when grass is switched off.
   const forestNoise = smoothstep(0.2, 0.8, macroB.add(mid.sub(0.5)).add(fine.b.sub(0.5).mul(0.35)));
   const forest = mix(color(0x1b3b18), color(0x557f2c), forestNoise)
     .mul(fine.b.mul(0.25).add(0.82));
-  const forestW = smoothstep(2.2, 5.5, h)
-    .mul(smoothstep(2.2, 3.4, slope).oneMinus())
+  const grassForest = grassCover.mul(fine.b.mul(0.18).add(0.82)).mul(vec3(0.88, 1.04, 0.82));
+  const cover = mix(forest, grassForest, uGrassVis);
+  const forestW = smoothstep(1.2, 3.8, h)
+    .mul(smoothstep(1.8, 3.2, slope).oneMinus())
     .mul(smoothstep(uVolcano.z.mul(0.18), uVolcano.z.mul(0.42), vd.add(jitter.mul(30))));
-  col = mix(col, forest, forestW.mul(0.98));
+  col = mix(col, cover, forestW.mul(0.98));
 
   // Static damp band and seabed (animated wetness arrives in stage 6)
   const wet = fade(-0.1, 0.12, h.add(mid.sub(0.5).mul(0.15)));
@@ -116,6 +125,8 @@ export function createTerrainMaterial() {
   let grad = a.grad.mul(mix(0.12, 0.9, max(rockW, volW.mul(0.6))))
     .add(b.grad.mul(rockW.mul(0.9)))
     .add(gfv.mul(mix(0.35, 0.12, sandW).mul(rockW.oneMinus())));
+  grad = grad.add(vec3(grassNormal.x, 0, grassNormal.y)
+    .mul(forestW.mul(uGrassVis).mul(0.18)));
 
   // Routes: distances in metres to each route type
   const rd = routeMap.sample(tUv).mul(8);
