@@ -139,12 +139,15 @@ export class Vegetation {
 
     onProgress?.('Placing the full-quality forest…');
     this.placeTrees();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     onProgress?.('Loading every tree model and texture…');
     this.createTreeMeshes();
-    this.treeGroup.visible = this.settings.trees;
-    onProgress?.('Full-island grass ground cover ready');
     await new Promise((resolve) => setTimeout(resolve, 0));
+    onProgress?.('Full-island grass ground cover ready');
     onProgress?.('Startup load complete');
+    // Do not render the full forest during the loading awaits. The main loop
+    // marks the world ready immediately after this method resolves.
+    this.treeGroup.visible = this.settings.trees;
   }
 
   routeDistance(x, z, channel) {
