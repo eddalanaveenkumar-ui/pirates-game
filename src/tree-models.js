@@ -140,12 +140,12 @@ export function canvasTexture(size, draw, repeat = false) {
   draw(canvas.getContext('2d'), size);
   const t = new THREE.CanvasTexture(canvas);
   t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return t;
 }
 
 export function barkTexture(kind) {
-  return canvasTexture(256, (g, s) => {
+  return canvasTexture(512, (g, s) => {
     const rand = mulberry32(kind.length * 991 + 17);
     const bases = { rough: '#6b5a48', ring: '#8d7c66', smooth: '#918678', birch: '#ddd9cf', red: '#74503a', bamboo: '#8d9c3c' };
     g.fillStyle = bases[kind] || bases.rough; g.fillRect(0, 0, s, s);
@@ -176,7 +176,7 @@ export function barkTexture(kind) {
 }
 
 export function leafTexture(kind, palette) {
-  return canvasTexture(256, (g, s) => {
+  return canvasTexture(512, (g, s) => {
     const rand = mulberry32(kind.length * 1777 + palette.length * 31);
     g.clearRect(0, 0, s, s); g.lineCap = 'round';
     g.strokeStyle = '#4a3a22'; g.lineWidth = 4;
